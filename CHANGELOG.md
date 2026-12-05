@@ -7,6 +7,10 @@ e este projeto adere a [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Fixed
+- Busca OLX tem orçamento total configurável para fetch direto + Jina e para fan-out, retornando erros/resultados parciais antes que a chamada MCP expire.
+- Cancelamento durante o throttle de host libera o semáforo do rate limit em vez de deixar o servidor sem slots.
+
 ### Changed
 - **Breaking:** `ml_buscar_anuncios`/`ml_detalhe_anuncio` usam a API oficial do Mercado Livre. Exigem `MCP_BR_ML_ACCESS_TOKEN` (ou client id/secret/refresh); sem token retornam `{"status":"requer_token", passos}` em vez de lista vazia. O scraping com UA Googlebot não é mais usado (#77).
 

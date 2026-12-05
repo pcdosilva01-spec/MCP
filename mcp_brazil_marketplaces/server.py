@@ -144,6 +144,8 @@ WARMUP_PROBABILITY = _env_float("WARMUP_PROBABILITY", 0.7, 0.0, 1.0)
 # `_HOST_MIN_GAP` impõe atraso mínimo entre chamadas ao mesmo host.
 RATE_LIMIT_CONCURRENCY = _env_int("RATE_LIMIT_CONCURRENCY", 2, 1, 16)
 RATE_LIMIT_MIN_GAP = _env_float("RATE_LIMIT_MIN_GAP", 0.5, 0.0, 30.0)
+OLX_SEARCH_TIMEOUT = _env_float("OLX_SEARCH_TIMEOUT", 90.0, 5.0, 300.0)
+OLX_BATCH_TIMEOUT = _env_float("OLX_BATCH_TIMEOUT", 240.0, 5.0, 240.0)
 
 _rate_semaphore = asyncio.Semaphore(RATE_LIMIT_CONCURRENCY)
 _host_last_request: dict[str, float] = {}
@@ -158,15 +160,21 @@ async def _rate_limit(host: str) -> None:
     Operadores podem desabilitar via MCP_BR_RATE_LIMIT_MIN_GAP=0.
     """
     await _rate_semaphore.acquire()
-    if RATE_LIMIT_MIN_GAP <= 0:
-        return
-    async with _host_lock:
-        now = asyncio.get_event_loop().time()
-        prev = _host_last_request.get(host, 0.0)
-        wait = RATE_LIMIT_MIN_GAP - (now - prev)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _host_last_request[host] = asyncio.get_event_loop().time()
+    try:
+        if RATE_LIMIT_MIN_GAP <= 0:
+            return
+        async with _host_lock:
+            now = asyncio.get_event_loop().time()
+            prev = _host_last_request.get(host, 0.0)
+            wait = RATE_LIMIT_MIN_GAP - (now - prev)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            _host_last_request[host] = asyncio.get_event_loop().time()
+    except BaseException:
+        # __aexit__ is not called when __aenter__ fails or is cancelled.
+        # Release here so a timed-out request cannot permanently consume a slot.
+        _rate_release()
+        raise
 
 
 def _rate_release() -> None:
@@ -903,10 +911,15 @@ async def _olx_search_once(params: BuscarAnunciosInput) -> dict:
         params.pagina,
     )
     html = None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + OLX_SEARCH_TIMEOUT
+    direct_timeout = OLX_SEARCH_TIMEOUT * (2 / 3)
     try:
-        html = await _fetch_with_evasion(url)
+        html = await asyncio.wait_for(_fetch_with_evasion(url), timeout=direct_timeout)
     except Exception as e0:
         if DISABLE_JINA:
+            if isinstance(e0, asyncio.TimeoutError):
+                return _erro("Erro: tempo limite da busca OLX atingido.", "olx", "erro")
             return _erro(
                 "Erro: acesso negado e fallback Jina desabilitado (MCP_BR_DISABLE_JINA=1).",
                 "olx",
@@ -914,12 +927,17 @@ async def _olx_search_once(params: BuscarAnunciosInput) -> dict:
             )
         # Fallback markdown via r.jina.ai
         try:
-            md = await _fetch_via_jina(url)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            md = await asyncio.wait_for(_fetch_via_jina(url), timeout=remaining)
             result = _parse_search_markdown(md, url)
             result["fonte"] = "olx_jina"
             result["status"] = "ok"
             return result
         except Exception as e:
+            if isinstance(e, asyncio.TimeoutError):
+                e = httpx.TimeoutException("tempo limite do fallback OLX atingido")
             return _erro(
                 _handle_http_error(e), "olx", _status_of(e0) if _status_of(e0) != "erro" else _status_of(e)
             )
@@ -1002,8 +1020,25 @@ async def olx_buscar_anuncios(params: BuscarAnunciosInput) -> str:
     fontes: list[dict] = []
     total = 0
     url_busca = None
+    loop = asyncio.get_running_loop()
+    batch_deadline = loop.time() + OLX_BATCH_TIMEOUT
     for q, e in combos:
-        r = await _olx_search_once(params.model_copy(update={"query": q, "estado": e}))
+        remaining = batch_deadline - loop.time()
+        if remaining <= 0:
+            fontes.append(
+                {"query": q, "estado": e, "status": "erro", "erro": "Tempo máximo da busca atingido."}
+            )
+            break
+        try:
+            r = await asyncio.wait_for(
+                _olx_search_once(params.model_copy(update={"query": q, "estado": e})),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            fontes.append(
+                {"query": q, "estado": e, "status": "erro", "erro": "Tempo máximo da busca atingido."}
+            )
+            break
         if "erro" in r:
             fontes.append({"query": q, "estado": e, "status": r.get("status", "erro"), "erro": r["erro"]})
             continue

@@ -411,6 +411,33 @@ class TestRateLimit:
             importlib.reload(srv)
 
     @pytest.mark.asyncio
+    async def test_cancel_during_host_gap_releases_semaphore(self, monkeypatch):
+        """Cancellation in __aenter__ must not leak a concurrency slot."""
+        import asyncio
+        import importlib
+
+        monkeypatch.setenv("MCP_BR_RATE_LIMIT_MIN_GAP", "5")
+        monkeypatch.setenv("MCP_BR_RATE_LIMIT_CONCURRENCY", "1")
+        import mcp_brazil_marketplaces.server as srv
+
+        importlib.reload(srv)
+        try:
+            loop = asyncio.get_running_loop()
+            srv._host_last_request["slow.example"] = loop.time()
+            task = asyncio.create_task(srv._rate_limit("slow.example"))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            await asyncio.wait_for(srv._rate_limit("other.example"), timeout=0.1)
+            srv._rate_release()
+        finally:
+            monkeypatch.delenv("MCP_BR_RATE_LIMIT_MIN_GAP", raising=False)
+            monkeypatch.delenv("MCP_BR_RATE_LIMIT_CONCURRENCY", raising=False)
+            importlib.reload(srv)
+
+    @pytest.mark.asyncio
     async def test_min_gap_zero_disables(self, monkeypatch):
         import importlib
         import time
@@ -810,6 +837,47 @@ class TestPerSourceStatus:
         monkeypatch.setattr(server, "DISABLE_JINA", True)
         r = json.loads(await server.olx_buscar_anuncios(server.BuscarAnunciosInput(query="macbook")))
         assert r["status"] == "blocked" and r["fonte"] == "olx" and "erro" in r
+
+    @pytest.mark.asyncio
+    async def test_search_timeout_is_bounded_and_returned_as_json(self, monkeypatch):
+        import asyncio
+
+        from mcp_brazil_marketplaces import server
+
+        monkeypatch.setattr(server, "OLX_SEARCH_TIMEOUT", 0.06)
+        monkeypatch.setattr(server, "DISABLE_JINA", False)
+
+        async def slow_direct(url, referer_override=None):
+            await asyncio.sleep(1)
+
+        async def slow_jina(url):
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(server, "_fetch_with_evasion", slow_direct)
+        monkeypatch.setattr(server, "_fetch_via_jina", slow_jina)
+        result = await server._olx_search_once(server.BuscarAnunciosInput(query="placa am4"))
+
+        assert result["status"] == "erro"
+        assert "timeout" in result["erro"].lower()
+
+    @pytest.mark.asyncio
+    async def test_fanout_timeout_returns_partial_json(self, monkeypatch):
+        import asyncio
+
+        from mcp_brazil_marketplaces import server
+
+        monkeypatch.setattr(server, "OLX_BATCH_TIMEOUT", 0.02)
+
+        async def slow_search(params):
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(server, "_olx_search_once", slow_search)
+        result = json.loads(
+            await server.olx_buscar_anuncios(server.BuscarAnunciosInput(query="placa am4", queries=["b450"]))
+        )
+
+        assert result["status"] == "erro"
+        assert "tempo máximo" in result["erro"].lower()
 
     @pytest.mark.asyncio
     async def test_detail_404_is_removido(self, monkeypatch):

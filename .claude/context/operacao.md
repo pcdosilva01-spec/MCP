@@ -9,6 +9,8 @@ Todos com prefixo `MCP_BR_*` (preferido) ou `OLX_MCP_*` (compat legado). Lidas v
 | Variável | Default | Range | Efeito |
 |---|---|---|---|
 | `MCP_BR_REQUEST_TIMEOUT` | 25.0 | 1.0–300.0 | Timeout HTTP segundos |
+| `MCP_BR_OLX_SEARCH_TIMEOUT` | 90.0 | 5.0–300.0 | Orçamento total por fonte OLX; dividido entre fetch direto e fallback Jina |
+| `MCP_BR_OLX_BATCH_TIMEOUT` | 240.0 | 5.0–240.0 | Prazo máximo por chamada com fan-out; preserva resultados parciais |
 | `MCP_BR_MAX_RETRIES` | 4 | 0–20 | Tentativas no `_fetch_with_evasion` |
 | `MCP_BR_WARMUP_PROBABILITY` | 0.7 | 0.0–1.0 | Chance warm-up homepage antes search |
 | `MCP_BR_RATE_LIMIT_CONCURRENCY` | 2 | 1–16 | Semáforo global |
@@ -62,6 +64,8 @@ MCP_BR_RATE_LIMIT_CONCURRENCY=4 MCP_BR_RATE_LIMIT_MIN_GAP=0.2 mcp-brazil-marketp
 1. `_fetch_with_evasion` — até `MAX_RETRIES` tentativas com perfis rotativos + warm-up
 2. Se falha: `_fetch_via_jina` (a menos que `DISABLE_JINA=1`)
 3. Se Jina falha também: retorna `{"erro": ...}` com texto humano
+
+Cada busca tem um orçamento total limitado por `MCP_BR_OLX_SEARCH_TIMEOUT`; o fallback usa apenas o tempo restante depois da tentativa direta. O fan-out sequencial tem um limite adicional (`MCP_BR_OLX_BATCH_TIMEOUT`) e retorna os status já coletados quando o orçamento termina. Cancelamento durante a espera do rate limit libera o semáforo.
 
 Marcado no campo `fonte` da resposta: `olx` (direto) ou `olx_jina` (proxy markdown).
 

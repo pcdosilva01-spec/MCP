@@ -213,6 +213,8 @@ Todos os parâmetros operacionais podem ser ajustados via env (com clamp seguro)
 | Variável | Default | Faixa | Descrição |
 |---|---|---|---|
 | `MCP_BR_REQUEST_TIMEOUT` | `25.0` | 1.0–300.0 | Timeout HTTP em segundos |
+| `MCP_BR_OLX_SEARCH_TIMEOUT` | `90.0` | 5.0–300.0 | Prazo total de uma busca OLX (fetch direto + fallback Jina); divide o orçamento entre os caminhos |
+| `MCP_BR_OLX_BATCH_TIMEOUT` | `240.0` | 5.0–240.0 | Prazo total de uma chamada OLX com `queries`/`estados` (fan-out); preserva resultados parciais |
 | `MCP_BR_MAX_RETRIES` | `4` | 0–20 | Tentativas no fetcher OLX (retry + troca de perfil) |
 | `MCP_BR_WARMUP_PROBABILITY` | `0.7` | 0.0–1.0 | Chance de warm-up da homepage antes do search |
 | `MCP_BR_DISABLE_JINA` | `0` | `0`/`1` | Desabilita fallback via `r.jina.ai` |
